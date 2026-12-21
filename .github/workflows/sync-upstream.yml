@@ -4,42 +4,122 @@ on:
   schedule:
     - cron: '0 */4 * * *'  # 每4小时运行一次
   workflow_dispatch:      # 允许手动触发
-  
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
 jobs:
   sync:
     runs-on: ubuntu-latest
-    
+
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          
+
       - name: Configure Git
         run: |
           git config --global user.name 'GitHub Actions'
           git config --global user.email 'actions@github.com'
-          
-      - name: Add upstream repository
+
+      - name: Resolve upstream repository
+        id: upstream
+        env:
+          UPSTREAM_REPO: ${{ vars.UPSTREAM_REPO }}
+          DEFAULT_UPSTREAM_REPO: https://github.com/aigem/bolt.diy.git
         run: |
-          git remote add upstream ${{ vars.UPSTREAM_REPO }}
-          
+          set -euo pipefail
+
+          upstream_url="$(printf '%s' "${UPSTREAM_REPO}" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+
+          if [ -z "${upstream_url}" ]; then
+            upstream_url="${DEFAULT_UPSTREAM_REPO}"
+            echo "UPSTREAM_REPO is empty; using parent repository ${upstream_url}."
+          else
+            echo "Using UPSTREAM_REPO from repository variables."
+          fi
+
+          if ! printf '%s' "${upstream_url}" | grep -Eq '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?$'; then
+            echo "::error::Upstream repository URL is missing or invalid. Set the Actions variable UPSTREAM_REPO to a GitHub HTTPS URL such as https://github.com/aigem/bolt.diy.git."
+            exit 1
+          fi
+
+          echo "url=${upstream_url}" >> "${GITHUB_OUTPUT}"
+
+      - name: Add upstream repository
+        env:
+          UPSTREAM_URL: ${{ steps.upstream.outputs.url }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${UPSTREAM_URL}" ]; then
+            echo "::error::Upstream repository URL is empty."
+            exit 1
+          fi
+
+          git remote add upstream "${UPSTREAM_URL}"
+
       - name: Fetch upstream
         run: |
-          git fetch upstream
-          
+          set -euo pipefail
+          git fetch upstream --prune
+
       - name: Merge upstream
         run: |
-          git merge upstream/$(git branch --show-current) --no-edit
-          
+          set -euo pipefail
+
+          branch="$(git branch --show-current)"
+          if [ -z "${branch}" ]; then
+            echo "::error::Could not determine the current branch."
+            exit 1
+          fi
+
+          if ! git rev-parse --verify --quiet "refs/remotes/upstream/${branch}" >/dev/null; then
+            echo "::error::Upstream branch upstream/${branch} was not found."
+            exit 1
+          fi
+
+          if git merge-base --is-ancestor "upstream/${branch}" HEAD; then
+            echo "Already up to date with upstream/${branch}."
+            exit 0
+          fi
+
+          if ! git merge --no-edit "upstream/${branch}"; then
+            echo "::error::Merge conflict while syncing upstream/${branch}. The branch was left unchanged."
+            git merge --abort || true
+            exit 1
+          fi
+
       - name: Remove .tool-versions file
         run: |
+          set -euo pipefail
+
           if [ -f ".tool-versions" ]; then
             rm .tool-versions
             git add .tool-versions
-            git commit -m "chore: remove .tool-versions file"
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: remove .tool-versions file"
+            fi
           fi
-          
+
       - name: Push changes
         run: |
-          git push origin $(git branch --show-current)
+          set -euo pipefail
+
+          branch="$(git branch --show-current)"
+          if [ -z "${branch}" ]; then
+            echo "::error::Could not determine the current branch."
+            exit 1
+          fi
+
+          if [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/${branch}")" ]; then
+            echo "No new commits to push."
+            exit 0
+          fi
+
+          git push origin "${branch}"
