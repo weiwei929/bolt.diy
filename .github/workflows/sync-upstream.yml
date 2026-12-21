@@ -35,7 +35,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          upstream_url="$(printf '%s' "${UPSTREAM_REPO}" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [[ "${UPSTREAM_REPO}" == *$'\n'* || "${UPSTREAM_REPO}" == *$'\r'* ]]; then
+            echo "::error::UPSTREAM_REPO must be a single-line GitHub HTTPS URL."
+            exit 1
+          fi
+
+          upstream_url="$(printf '%s' "${UPSTREAM_REPO}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
 
           if [ -z "${upstream_url}" ]; then
             upstream_url="${DEFAULT_UPSTREAM_REPO}"
@@ -44,12 +49,16 @@ jobs:
             echo "Using UPSTREAM_REPO from repository variables."
           fi
 
-          if ! printf '%s' "${upstream_url}" | grep -Eq '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?$'; then
+          if [[ ! "${upstream_url}" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?$ ]]; then
             echo "::error::Upstream repository URL is missing or invalid. Set the Actions variable UPSTREAM_REPO to a GitHub HTTPS URL such as https://github.com/aigem/bolt.diy.git."
             exit 1
           fi
 
-          echo "url=${upstream_url}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "url<<EOF"
+            echo "${upstream_url}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Add upstream repository
         env:
@@ -57,8 +66,13 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ -z "${UPSTREAM_URL}" ]; then
-            echo "::error::Upstream repository URL is empty."
+          if [[ -z "${UPSTREAM_URL}" || "${UPSTREAM_URL}" == *$'\n'* || "${UPSTREAM_URL}" == *$'\r'* ]]; then
+            echo "::error::Upstream repository URL is empty or not a single line."
+            exit 1
+          fi
+
+          if [[ ! "${UPSTREAM_URL}" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?$ ]]; then
+            echo "::error::Upstream repository URL is invalid."
             exit 1
           fi
 
